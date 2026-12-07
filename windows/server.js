@@ -49,6 +49,9 @@ function openWindow(ownsServer) {
   const profile = path.join(process.env['LOCALAPPDATA'] || __dirname, 'TranscriberApp', 'profile');
   const child = spawn(browser, [
     `--app=${APP_URL}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--window-size=560,860',
+    // Chrome treats a window covered by other windows as hidden and stops speech recognition in it.
+    // These keep the app listening (and its timers running) while it sits behind other windows.
+    '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-background-timer-throttling',
   ], { stdio: 'ignore' });
   child.on('exit', () => process.exit(0));
   child.on('error', () => process.exit(1));

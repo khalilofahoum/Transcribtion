@@ -376,6 +376,14 @@
       interimAt = 0;
       if (!active || fatal) { finish(); return; }
       if (paused) { render(); return; }
+      // Chrome stops listening while the window is minimized; say so instead of "Reconnecting…".
+      if (document.hidden) {
+        lastError = null;
+        retryDelay = 0;
+        setStatus(hiddenMessage(), true);
+        render();
+        return; // the visibilitychange handler restarts it
+      }
       // The browser ends sessions on silence and on hiccups; keep going until the user presses Stop.
       if (lastError || Date.now() - launchedAt < 1000) {
         retryDelay = Math.min(retryDelay ? retryDelay * 2 : 500, 5000);
@@ -440,10 +448,21 @@
     }
   }
 
+  function hiddenMessage() {
+    const later = audio && canFill()
+      ? 'The audio is still recording, and the missing text is filled in from it when you press Stop.'
+      : 'Speech during this time is not transcribed.';
+    return 'Live text is paused while the window is minimized. ' + later +
+      ' Keep the window open (it can stay behind other windows) for live text.';
+  }
+
   // Chrome stops listening while the window is minimized or hidden; pick up again when it is back.
   document.addEventListener('visibilitychange', async () => {
     if (document.hidden || !active) return;
-    if (!paused && !recAlive) relaunch(0);
+    if (!paused && !recAlive) {
+      setStatus('Listening… speak now.');
+      relaunch(0);
+    }
     try { if (!wakeLock || wakeLock.released) wakeLock = await navigator.wakeLock?.request('screen'); } catch { /* optional */ }
   });
 
