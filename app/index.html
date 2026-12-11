@@ -68,6 +68,11 @@
         <select id="source"></select>
       </div>
       <p id="sourceHint" class="hint" hidden></p>
+      <div id="micCheck" class="micCheck" hidden>
+        <span class="micMeter" aria-hidden="true"><span id="micLevel"></span></span>
+        <span id="micText" aria-live="polite"></span>
+        <button type="button" id="micTest" class="link" hidden>Check microphone</button>
+      </div>
 
       <section class="recorder">
         <button type="button" id="record" aria-pressed="false">

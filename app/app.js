@@ -123,6 +123,7 @@
     copy: $('copy'), exportBtn: $('export'),
     optFillers: $('optFillers'), optPunct: $('optPunct'), optDialect: $('optDialect'), optAudio: $('optAudio'),
     source: $('source'), sourceHint: $('sourceHint'), skipFill: $('skipFill'),
+    micCheck: $('micCheck'), micLevel: $('micLevel'), micText: $('micText'), micTest: $('micTest'),
     dialog: $('exportDialog'), exportNote: $('exportNote'), exportSave: $('exportSave'), exportClose: $('exportClose'),
     out: { corrected: $('outCorrected'), original: $('outOriginal'), fixes: $('outFixes') },
     audioList: $('audioList'), audioNone: $('audioNone'),
@@ -143,6 +144,8 @@
 
   // ------------------------------------------------------------ start screen
   function showHome() {
+    stopMeter();
+    showMic('');
     memory = null;
     recordings = [];
     corrected = null;
@@ -242,6 +245,7 @@
     setStatus('', false, el.homeStatus);
     render();
     window.scrollTo(0, 0);
+    checkMic();
   }
 
   async function deleteMemory(m) {
@@ -617,6 +621,165 @@
     });
   }
 
+  // ------------------------------------------------------------ microphone check
+  // A level meter under the audio source. Before Start it listens to the chosen microphone, so a
+  // muted or silent one shows up before a lecture is lost; while recording it watches the source
+  // and warns if it goes silent. A muted microphone sends exact digital silence, which no real
+  // room does, so that (not just quiet) is what raises the warning.
+  const MUTED_PEAK = 1e-6; // quieter than this for a while: the source is sending nothing at all
+  const SOUND_PEAK = 0.02; // a peak above this is real sound, such as someone speaking
+  const meter = {
+    stream: null, own: false, ctx: null, src: null, node: null, buf: null, timer: null,
+    startedAt: 0, silentSince: 0, heardAt: 0, level: 0, state: '', run: 0,
+  };
+  const winHelp = 'Press the microphone key on the keyboard, or turn it on in Windows Settings → System → Sound → Input.';
+
+  function showMic(state, text, button) {
+    el.micCheck.hidden = !state;
+    el.micCheck.dataset.state = state || '';
+    el.micText.textContent = text || '';
+    el.micTest.hidden = !button;
+    if (button) el.micTest.textContent = button;
+    if (state !== 'ok' && state !== 'quiet' && state !== 'checking') el.micLevel.style.width = '0';
+    meter.state = state || '';
+  }
+
+  function stopMeter() {
+    meter.run++; // anything still opening for an earlier check is dropped
+    clearInterval(meter.timer);
+    meter.timer = null;
+    try { meter.src?.disconnect(); } catch { /* ignore */ }
+    meter.src = meter.node = null;
+    if (meter.own && meter.stream) meter.stream.getTracks().forEach((t) => t.stop());
+    meter.stream = null;
+    meter.own = false;
+  }
+
+  // Before Start: open the chosen microphone just to show its level.
+  async function checkMic(fromClick) {
+    stopMeter();
+    if (!memory || active || starting || finishing || document.hidden) return;
+    if (!navigator.mediaDevices?.getUserMedia || !(window.AudioContext || window.webkitAudioContext)) { showMic(''); return; }
+    const src = trackSupported ? prefs.source : 'default';
+    if (src === 'display') {
+      showMic('info', 'Computer audio is checked once you press Start and share it.');
+      return;
+    }
+    const run = meter.run;
+    if (!fromClick) {
+      // Only open the microphone by itself when it is already allowed, and never on a phone, where
+      // holding it open would get in the way of speech recognition.
+      let perm = 'prompt';
+      try { perm = (await navigator.permissions.query({ name: 'microphone' })).state; } catch { /* unknown */ }
+      if (run !== meter.run) return;
+      if (perm === 'denied') {
+        showMic('blocked', 'Microphone access is blocked for this app. Allow the microphone in the browser, then check again.', 'Check again');
+        return;
+      }
+      if (isAndroid || perm !== 'granted') {
+        showMic('info', 'Check that the microphone works before you start.', 'Check microphone');
+        return;
+      }
+    }
+    showMic('checking', 'Checking the microphone…');
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: src === 'default' ? true : { deviceId: { exact: src } } });
+    } catch (err) {
+      if (run !== meter.run) return;
+      showMic('blocked', inputError(err), 'Check again');
+      return;
+    }
+    if (run !== meter.run) { stream.getTracks().forEach((t) => t.stop()); return; }
+    attachMeter(stream, true);
+    // On a phone the check is a short test, so the microphone is free again for recording.
+    if (isAndroid) setTimeout(() => endPhoneCheck(run), 10000);
+  }
+
+  function endPhoneCheck(run) {
+    if (run !== meter.run || active) return;
+    const result = meter.state;
+    const text = el.micText.textContent;
+    stopMeter();
+    if (result === 'ok') showMic('ok', 'Microphone is working.', 'Check again');
+    else if (result === 'muted') showMic('muted', text, 'Check again');
+    else showMic('info', 'Nothing was heard. Speak while checking.', 'Check again');
+  }
+
+  // While recording: watch the source the recording uses.
+  async function watchRecording() {
+    stopMeter();
+    if (isAndroid || !(window.AudioContext || window.webkitAudioContext)) { showMic(''); return; }
+    if (input && input.stream.getAudioTracks().length) { attachMeter(input.stream, false); return; }
+    // The default microphone without audio recording: recognition opens it on its own, so open
+    // it once more just to watch the level.
+    const run = meter.run;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (run !== meter.run || !active) { stream.getTracks().forEach((t) => t.stop()); return; }
+      attachMeter(stream, true);
+    } catch { showMic(''); }
+  }
+
+  function attachMeter(stream, own) {
+    meter.stream = stream;
+    meter.own = own;
+    try {
+      meter.ctx = meter.ctx || new (window.AudioContext || window.webkitAudioContext)();
+      if (meter.ctx.state === 'suspended') meter.ctx.resume().catch(() => {});
+      meter.src = meter.ctx.createMediaStreamSource(stream);
+      meter.node = meter.ctx.createAnalyser();
+      meter.node.fftSize = 2048;
+      meter.buf = new Float32Array(meter.node.fftSize);
+      meter.src.connect(meter.node);
+    } catch {
+      stopMeter();
+      showMic('');
+      return;
+    }
+    meter.startedAt = Date.now();
+    meter.silentSince = meter.heardAt = 0;
+    meter.level = 0;
+    showMic('checking', active ? 'Watching the microphone…' : 'Checking the microphone…');
+    meter.timer = setInterval(sampleMeter, 100);
+  }
+
+  function sampleMeter() {
+    if (!meter.node) return;
+    const now = Date.now();
+    if (meter.ctx.state !== 'running') {
+      meter.ctx.resume().catch(() => {});
+      if (now - meter.startedAt > 1500 && meter.state !== 'waiting') showMic('waiting', 'Click anywhere in the window to start the microphone check.');
+      return;
+    }
+    meter.node.getFloatTimeDomainData(meter.buf);
+    let peak = 0, sum = 0;
+    for (const v of meter.buf) { const a = Math.abs(v); if (a > peak) peak = a; sum += v * v; }
+    const rms = Math.sqrt(sum / meter.buf.length);
+    if (peak < MUTED_PEAK) meter.silentSince = meter.silentSince || now;
+    else meter.silentSince = 0;
+    if (peak > SOUND_PEAK) meter.heardAt = now;
+    // Level bar: -60 dB (empty) to -10 dB (full), falling back slowly so speech is easy to see.
+    const target = Math.max(0, Math.min(1, (20 * Math.log10(rms || 1e-12) + 60) / 50));
+    meter.level = target > meter.level ? target : meter.level * 0.85 + target * 0.15;
+    el.micLevel.style.width = Math.round(meter.level * 100) + '%';
+
+    const rec = active;
+    let state, text;
+    if (meter.silentSince && now - meter.silentSince > 1500) {
+      state = 'muted';
+      text = (rec ? 'The microphone is sending no sound, so nothing is being recorded or transcribed. ' : 'No sound is coming from the microphone. ') +
+        (isAndroid ? 'Check that it is not muted or used by another app.' : 'It is probably muted. ' + winHelp);
+    } else if (meter.heardAt && now - meter.heardAt < 4000) {
+      state = 'ok';
+      text = 'Microphone is working.';
+    } else if (now - meter.startedAt > 1500) {
+      state = 'quiet';
+      text = rec ? 'Microphone is on (quiet right now).' : 'Microphone is on. Say something to test it.';
+    } else return;
+    if (state !== meter.state || text !== el.micText.textContent) showMic(state, text);
+  }
+
   // ------------------------------------------------------------ recording control
   function startTimer() {
     clearInterval(tick);
@@ -627,6 +790,7 @@
     if (!memory || active || starting || finishing || filling) return;
     starting = true;
     setStatus('Starting…');
+    stopMeter(); // the check's own hold on the microphone is let go; the recording opens it afresh
     let inp;
     try {
       const opening = openInput(); // before any await, so the click still counts
@@ -636,6 +800,7 @@
       starting = false;
       setStatus(inputError(err), true);
       render();
+      checkMic();
       return;
     }
     starting = false;
@@ -679,6 +844,7 @@
     render();
     startTimer();
     tryLaunch();
+    watchRecording();
     try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { /* optional */ }
   }
 
@@ -740,6 +906,7 @@
     if (runStart) { activeBefore = activeTime(); runStart = 0; }
     const r = current;
     const blob = await stopAudio();
+    stopMeter();
     closeInput();
     try { wakeLock?.release(); } catch { /* ignore */ }
     wakeLock = null;
@@ -777,6 +944,7 @@
     sourceStopped = '';
     render();
     refreshSources(); // device names become readable once the microphone has been allowed
+    checkMic();
     if (kept && r.gaps.length && blob && canFill()) await fillGaps(r);
     if (!fatal && kept) openExport(true, r.id);
   }
@@ -1505,8 +1673,20 @@
     prefs.source = el.source.value;
     store.set('prefs', prefs);
     showSourceHint();
+    if (!active && !starting) checkMic();
   });
-  navigator.mediaDevices?.addEventListener?.('devicechange', () => { if (!active) refreshSources(); });
+  navigator.mediaDevices?.addEventListener?.('devicechange', async () => {
+    if (active || starting) return;
+    await refreshSources();
+    if (memory && !active && !starting && !finishing) checkMic();
+  });
+  el.micTest.addEventListener('click', () => checkMic(true));
+  // The check lets go of the microphone while the window is hidden and picks up again after.
+  document.addEventListener('visibilitychange', () => {
+    if (!memory || active || starting || finishing) return;
+    if (document.hidden) stopMeter();
+    else checkMic();
+  });
 
   window.addEventListener('beforeunload', (e) => {
     if (active || filling) { e.preventDefault(); e.returnValue = ''; }
