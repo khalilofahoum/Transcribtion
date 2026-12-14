@@ -106,6 +106,16 @@
         </div>
       </section>
 
+      <section class="notes">
+        <div class="notesBar">
+          <label for="notes">My notes</label>
+          <button type="button" id="noteTime" class="link">Add time mark</button>
+          <span id="notesSaved" aria-live="polite"></span>
+        </div>
+        <textarea id="notes" dir="auto" rows="6" spellcheck="true"
+          placeholder="Write your own notes here, also while recording. They are saved as you type and can be exported with the transcript."></textarea>
+      </section>
+
       <details class="settings">
         <summary>Settings</summary>
         <label><input type="checkbox" id="optFillers"> Remove filler sounds (um, uh, אה, امم)</label>
@@ -134,6 +144,10 @@
       <label><input type="checkbox" id="outCorrected"> <span>Corrected transcript <small>.txt</small></span></label>
       <label><input type="checkbox" id="outOriginal"> <span>Raw transcript, exactly as heard <small>.txt</small></span></label>
       <label><input type="checkbox" id="outFixes"> <span>List of automatic fixes <small>.txt</small></span></label>
+    </fieldset>
+    <fieldset>
+      <legend>Notes</legend>
+      <label><input type="checkbox" id="outNotes"> <span>My notes <small>.txt</small></span></label>
     </fieldset>
     <fieldset>
       <legend>Audio: one file per recording</legend>
