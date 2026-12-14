@@ -16,7 +16,7 @@
     { lang: 'en', arDialect: 'ar-IL', fillers: true, punct: true, audio: !isAndroid, source: 'default' },
     store.get('prefs', {})
   );
-  prefs.export = Object.assign({ corrected: true, original: false, fixes: false }, prefs.export);
+  prefs.export = Object.assign({ corrected: true, original: false, fixes: false, notes: true }, prefs.export);
   delete prefs.export.audio;
 
   // ------------------------------------------------------------ device storage
@@ -125,7 +125,8 @@
     source: $('source'), sourceHint: $('sourceHint'), skipFill: $('skipFill'),
     micCheck: $('micCheck'), micLevel: $('micLevel'), micText: $('micText'), micTest: $('micTest'),
     dialog: $('exportDialog'), exportNote: $('exportNote'), exportSave: $('exportSave'), exportClose: $('exportClose'),
-    out: { corrected: $('outCorrected'), original: $('outOriginal'), fixes: $('outFixes') },
+    out: { corrected: $('outCorrected'), original: $('outOriginal'), fixes: $('outFixes'), notes: $('outNotes') },
+    notes: $('notes'), noteTime: $('noteTime'), notesSaved: $('notesSaved'),
     audioList: $('audioList'), audioNone: $('audioNone'),
   };
 
@@ -144,6 +145,7 @@
 
   // ------------------------------------------------------------ start screen
   function showHome() {
+    saveNotesNow();
     stopMeter();
     showMic('');
     memory = null;
@@ -233,6 +235,7 @@
     }
     memory = m;
     recordings = recs;
+    showNotes();
     view = 'corrected';
     elapsed = 0;
     showTimer();
@@ -258,6 +261,7 @@
         audioCache.delete(r.id);
       }
       await DB.del('memories', m.id);
+      store.remove(draftKey(m.id));
       setStatus(`Deleted "${m.title}".`, false, el.homeStatus);
     } catch (err) { dbError(err); }
     showLoadList();
@@ -270,6 +274,73 @@
     memory.updated = Date.now();
     DB.put('memories', memory).catch(dbError);
   }
+
+  // ------------------------------------------------------------ notes
+  // Free notes for the whole title, kept with it, saved as you type and exported as their own file.
+  let notesTimer = null;
+
+  // Each keystroke is also copied at once to browser storage, which (unlike the database) is
+  // written before the window closes. Opening the title again takes it from there if needed.
+  const draftKey = (id) => 'notesDraft:' + id;
+
+  function showNotes() {
+    const draft = store.get(draftKey(memory.id), null);
+    if (typeof draft === 'string' && draft !== (memory.notes || '')) {
+      memory.notes = draft;
+      DB.put('memories', memory).then(() => store.remove(draftKey(memory.id))).catch(dbError);
+    } else if (draft != null) store.remove(draftKey(memory.id));
+    el.notes.value = memory.notes || '';
+    el.notesSaved.textContent = '';
+  }
+
+  function saveNotesNow() {
+    if (!notesTimer) return;
+    clearTimeout(notesTimer);
+    notesTimer = null;
+    if (!memory) return;
+    const m = memory;
+    const text = m.notes;
+    m.updated = Date.now();
+    DB.put('memories', m)
+      .then(() => {
+        if (store.get(draftKey(m.id), null) === text) store.remove(draftKey(m.id));
+        if (memory === m) el.notesSaved.textContent = 'Saved';
+      })
+      .catch(dbError);
+  }
+
+  // h:mm:ss (or m:ss) of recording time, the same clock as the audio file.
+  function clock(ms) {
+    const s = Math.floor(ms / 1000);
+    const h = Math.floor(s / 3600);
+    return (h ? h + ':' + pad(Math.floor(s / 60) % 60) : Math.floor(s / 60)) + ':' + pad(s % 60);
+  }
+
+  function addTimeMark() {
+    if (!memory) return;
+    const mark = active && current
+      ? `[Recording ${recordings.indexOf(current) + 1} · ${clock(activeTime())}]`
+      : `[${fmtDate(Date.now())}]`;
+    const t = el.notes;
+    const from = t.selectionStart ?? t.value.length;
+    const to = t.selectionEnd ?? from;
+    const lead = from > 0 && t.value[from - 1] !== '\n' ? '\n' : '';
+    t.focus();
+    t.setRangeText(lead + mark + ' ', from, to, 'end');
+    t.dispatchEvent(new Event('input'));
+  }
+
+  function buildNotes() {
+    return [
+      `Title: ${memory.title}`,
+      'File: My notes',
+      `Exported: ${fmtDate(Date.now())}`,
+      '',
+      memory.notes.trim().replace(/\r?\n/g, '\r\n'),
+    ].join('\r\n');
+  }
+
+  const hasNotes = () => !!(memory && memory.notes && memory.notes.trim());
 
   // Transcripts from the earlier version (kept in browser storage) become a saved recording.
   async function migrateOldTranscript() {
@@ -1380,11 +1451,15 @@
 
     renderFixes();
 
+    el.copy.disabled = !recordings.some((r) => r !== current && r.segments.length) || active;
+    updateExportAvailable();
+    for (const b of document.querySelectorAll('.langs button')) b.setAttribute('aria-pressed', String(b.dataset.lang === prefs.lang));
+  }
+
+  function updateExportAvailable() {
     const hasText = recordings.some((r) => r !== current && r.segments.length);
     const hasAudio = recordings.some((r) => r !== current && r.audioSize);
-    el.copy.disabled = !hasText || active;
-    el.exportBtn.disabled = !(hasText || hasAudio) || active || !!filling;
-    for (const b of document.querySelectorAll('.langs button')) b.setAttribute('aria-pressed', String(b.dataset.lang === prefs.lang));
+    el.exportBtn.disabled = !(hasText || hasAudio || hasNotes()) || active || !!filling;
   }
 
   function renderFixes() {
@@ -1428,6 +1503,9 @@
       c.disabled = !hasText || (k === 'fixes' && !(corrected && corrected.total));
       c.checked = !c.disabled && prefs.export[k];
     }
+    saveNotesNow();
+    el.out.notes.disabled = !hasNotes();
+    el.out.notes.checked = !el.out.notes.disabled && prefs.export.notes;
     el.audioList.textContent = '';
     const withAudio = done.filter((r) => r.audioSize);
     el.audioNone.hidden = withAudio.length > 0;
@@ -1480,6 +1558,10 @@
       if (c.disabled) continue;
       prefs.export[k] = c.checked;
       if (c.checked) files.push([textBlob(buildTxt(k)), `${base} - ${NAMES[k]}.txt`]);
+    }
+    if (!el.out.notes.disabled) {
+      prefs.export.notes = el.out.notes.checked;
+      if (el.out.notes.checked) files.push([textBlob(buildNotes()), `${base} - notes.txt`]);
     }
     store.set('prefs', prefs);
     let missing = 0;
@@ -1681,6 +1763,20 @@
     if (memory && !active && !starting && !finishing) checkMic();
   });
   el.micTest.addEventListener('click', () => checkMic(true));
+
+  el.notes.addEventListener('input', () => {
+    if (!memory) return;
+    memory.notes = el.notes.value;
+    store.set(draftKey(memory.id), memory.notes);
+    el.notesSaved.textContent = '';
+    clearTimeout(notesTimer);
+    notesTimer = setTimeout(saveNotesNow, 600);
+    updateExportAvailable();
+  });
+  el.noteTime.addEventListener('click', addTimeMark);
+  // Notes typed just before closing the window are still saved.
+  window.addEventListener('pagehide', saveNotesNow);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) saveNotesNow(); });
   // The check lets go of the microphone while the window is hidden and picks up again after.
   document.addEventListener('visibilitychange', () => {
     if (!memory || active || starting || finishing) return;

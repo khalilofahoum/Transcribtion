@@ -183,6 +183,18 @@ button.link { border: 0; background: none; padding: 2px 4px; color: var(--accent
 
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
+.notes { display: flex; flex-direction: column; gap: 6px; }
+.notesBar { display: flex; align-items: baseline; gap: 10px; }
+.notesBar label { font-weight: 600; font-size: .95rem; }
+#notesSaved { margin-inline-start: auto; color: var(--muted); font-size: .84rem; }
+#notes {
+  width: 100%; min-height: 140px; resize: vertical;
+  background: var(--card); color: var(--text);
+  border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px;
+  font: inherit; font-size: 1rem; line-height: 1.6;
+}
+#notes:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
 .settings { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; font-size: .95rem; }
 .settings label { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
 .settings select { border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 6px 8px; }
